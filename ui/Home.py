@@ -1,4 +1,4 @@
-"""Decision Desk — Laya Test operations dashboard."""
+"""Decision Desk — Jev operations dashboard."""
 from __future__ import annotations
 
 import json
@@ -22,7 +22,7 @@ MODELS = ROOT / "models"
 REGISTRY = MODELS / "registry.json"
 sys.path.insert(0, str(ROOT))
 
-st.set_page_config(page_title="Laya Test · Decision Desk", page_icon="◆", layout="wide")
+st.set_page_config(page_title="Jev · Decision Desk", page_icon="◆", layout="wide")
 st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
@@ -101,7 +101,7 @@ def style_chart(fig, height=300):
 df = load_data()
 api_status = check_api()
 with st.sidebar:
-    st.markdown("## ◆ Laya Test")
+    st.markdown("## ◆ Jev")
     st.caption("Decision Desk")
     st.caption("Payments · 60-day history")
     if api_status:
@@ -110,14 +110,8 @@ with st.sidebar:
     else:
         st.markdown('<div class="status-off">Ticket service is offline</div>',unsafe_allow_html=True)
     if "flow_running" not in st.session_state: st.session_state["flow_running"]=False
-    if st.button(("⏸  Pause transaction flow" if st.session_state["flow_running"] else "▶  Play transaction flow"),use_container_width=True,key="global_play"):
-        st.session_state["flow_running"]=not st.session_state["flow_running"]
-    section = st.radio("Workspace", ["Overview", "Operations", "Transaction Lab", "Learning"], label_visibility="collapsed", key="main_section")
-    if section == "Operations":
-        operation = st.selectbox("Open a work area", ["Review desk", "Ticket routing", "Live monitoring", "Fraud watch", "What if", "Audit log"], label_visibility="collapsed", key="operation_page")
-        page = {"Review desk":"Review Desk","Ticket routing":"Ticket Routing","Live monitoring":"Live Monitoring","Fraud watch":"Fraud Watch","What if":"What If","Audit log":"Audit Log"}[operation]
-    else:
-        page = {"Overview":"Home","Transaction Lab":"Transaction Lab","Learning":"Daily Learning"}[section]
+    section=st.radio("Workspace",["Ticket desk","Blocked","Pipeline","Simulator","Reports and learning","Audit log"],label_visibility="collapsed",key="main_section")
+    page={"Ticket desk":"Ticket Routing","Blocked":"Blocked","Pipeline":"Pipeline","Simulator":"Transaction Lab","Reports and learning":"Daily Learning","Audit log":"Audit Log"}[section]
     with st.expander("Automation rules"):
         st.caption("Payment decision settings")
         st.slider("Approve below risk",0.0,1.0,.30,.01,key="approve_line")
@@ -127,8 +121,7 @@ with st.sidebar:
         st.caption(f"API: {API_BASE}")
         st.caption(f"Payment sample: {len(df):,} rows · local CSV")
         if api_status:
-            st.caption("Laya Test service is connected")
-    st.selectbox("Incoming payments",[3,10,28],index=1,format_func=lambda x:{3:"Low · 3/sec",10:"Usual · 10/sec",28:"Heavy · 28/sec"}[x],key="flow_rate")
+            st.caption("Jev service is connected")
 
 today = df.date.max().normalize()
 latest = df[df.date.eq(today)]
@@ -149,9 +142,16 @@ def live_kpis():
         for _ in range(st.session_state.get("flow_rate",10)):
             risk=float(rng.beta(1.4,5)); fraud=bool(rng.random()<.013)
             if fraud:risk=float(rng.uniform(.55,.99))
-            action="Block" if risk>=.8 else "Review" if risk>=.5 else "Approve"
+            kind=st.session_state.get("flow_dataset","Transactions")
+            is_ticket=kind=="Tickets" or (kind=="Mixed" and rng.random()<.25)
+            action="Review" if is_ticket and risk>.35 else "Block" if risk>=.8 else "Review" if risk>=.5 else "Approve"
             n=st.session_state.get("flow_count",0)+1;st.session_state["flow_count"]=n
-            events.append({"Transaction":"TX-%06d"%n,"Amount (₹)":int(rng.lognormal(7,1)),"Risk":round(risk,3),"Decision":action,"Fraud label":fraud,"Reviewer status":"Waiting" if action=="Review" else "Auto"})
+            item={"Transaction":"TX-%06d"%n,"Type":"Ticket" if is_ticket else "Payment","Amount (₹)":int(rng.lognormal(7,1)),"Risk":round(risk,3),"Decision":action,"Fraud label":fraud,"Reviewer status":"Waiting" if action=="Review" else "Auto"}
+            events.append(item)
+            if is_ticket and action=="Review":
+                st.session_state.setdefault("flow_tickets",[]).append({"ticket_id":f"TK-{n:06d}","customer_id":f"C-{(n%500)+1:04d}","text":f"Customer asks for help with a payment of ₹{item['Amount (₹)']:,} that was held for review.","source_payment":item["Transaction"],"status":"Needs review"})
+            if not is_ticket and action=="Block":
+                st.session_state.setdefault("flow_blocks",[]).append({"id":item["Transaction"],"customer":f"C-{(n%500)+1:04d}","amount":item["Amount (₹)"],"at":pd.Timestamp.now().timestamp(),"reason":"Looks unusual for this account","status":"Blocked"})
         del events[:-1500]
     total=len(events);pending=sum(e["Reviewer status"]=="Waiting" for e in events);blocked=sum(e["Decision"]=="Block" for e in events);automated=sum(e["Decision"] in ("Approve","Block") for e in events)
     if not total:
@@ -168,7 +168,7 @@ def live_kpis():
             light_table(pd.DataFrame(events[-8:][::-1]),hide_index=True,use_container_width=True)
 
 def daily_learning():
-    intro("Daily learning", "Laya Test improves from settled outcomes and your team's decisions. Nothing goes live without approval.")
+    intro("Daily learning", "Jev improves from settled outcomes and your team's decisions. Nothing goes live without approval.")
     tabs=st.tabs(["Yesterday vs today","Versions","Team feedback","Data"])
     with tabs[0]:
         r=registry_read(); st.markdown(f'<div class="plain"><b>Running version {r["live_version"]}</b> · trained on settled payments · numbers refresh every morning</div>',unsafe_allow_html=True)
@@ -178,7 +178,7 @@ def daily_learning():
         n,h,pct,val=summary(latest); pn,ph,ppct,pval=summary(prior)
         cols=st.columns(4)
         for c,label,value,delta in zip(cols,["Payments","Held for a person","Held, then approved by people","Value held (₹)"],[f"{n:,}",f"{h:,}",f"{pct:.0f}%",f"₹{val/100000:.1f} lakh"],[f"{n-pn:+,} vs yesterday",f"{h-ph:+,} vs yesterday",f"{pct-ppct:+.0f} pts vs yesterday",f"₹{(val-pval)/100000:+.1f} lakh"]): c.metric(label,value,delta)
-        st.markdown(f'<div class="plain"><b>In plain words:</b> your team looked at {h:,} payments today. People approved {pct:.0f}% of the ones Laya Test held. Fraud takes days to confirm, so the most recent days can look better than they are.</div>',unsafe_allow_html=True)
+        st.markdown(f'<div class="plain"><b>In plain words:</b> your team looked at {h:,} payments today. People approved {pct:.0f}% of the ones Jev held. Fraud takes days to confirm, so the most recent days can look better than they are.</div>',unsafe_allow_html=True)
         dates=sorted(df.date.unique())[-14:]; rows=[]
         for day in dates:
             x=df[df.date.eq(day)]; held=x.jev_action.isin(["review","investigate"]).sum(); approved=(x.reviewer_action=="approve").sum()
@@ -226,23 +226,23 @@ def daily_learning():
                     old=r["live_version"];r["live_version"]=target;r["previous_live"]=old
                     for v in versions: v["status"]="Live" if v["version"]==target else ("Retired" if v["version"]==old else v["status"])
                     registry_write(r);st.success(f"Rolled back to {target}.")
-        light_table(pd.DataFrame([{ "Version":v["version"],"Date":v["date"],"Status":v["status"],"Trained on":f"{v['training_start']} to {v['training_end']}","Fraud found":f"{v['fraud_found']}%","Live found":f"{v['live_found']}%","Genuine held":f"{v['genuine_held']}%","Laya Test says":v["recommendation"]} for v in versions]),hide_index=True,use_container_width=True)
+        light_table(pd.DataFrame([{ "Version":v["version"],"Date":v["date"],"Status":v["status"],"Trained on":f"{v['training_start']} to {v['training_end']}","Fraud found":f"{v['fraud_found']}%","Live found":f"{v['live_found']}%","Genuine held":f"{v['genuine_held']}%","Jev says":v["recommendation"]} for v in versions]),hide_index=True,use_container_width=True)
         st.caption("Fraud found compares both versions when the team can review the same number of payments. Each saved version can be restored.")
         with st.expander("Version history and training details"):
             for v in versions: st.write(f"{v['version']} · {v['status']} · window {v['training_start']} to {v['training_end']}")
-    with tabs[2]:
+    with tabs[1]:
         reviewed=df[df.reviewer_action.ne("")].copy();held=reviewed[reviewed.jev_action.isin(["review","investigate","block"])]
         approved=held[held.reviewer_action.eq("approve")]
         st.metric("Held payments approved by reviewers",f"{len(approved):,}",help="Reviewer decisions are used as feedback labels; confirmed fraud labels arrive later.")
         if len(approved):
             by=approved.groupby("jev_action").size().sort_values(ascending=False).rename("Approved by people").reset_index()
             light_table(by,hide_index=True,use_container_width=True)
-            st.markdown('<div class="plain"><b>Suggestion:</b> review cases where a person approved a payment Laya Test held. Those examples can help tune the next version after their fraud labels settle.</div>',unsafe_allow_html=True)
+            st.markdown('<div class="plain"><b>Suggestion:</b> review cases where a person approved a payment Jev held. Those examples can help tune the next version after their fraud labels settle.</div>',unsafe_allow_html=True)
         else: st.info("No reviewer labels are in this sample yet.")
         light_table(reviewed[["payment_id","date","amount","jev_action","reviewer_action","final_label"]].tail(30),hide_index=True,use_container_width=True)
     with tabs[3]:
         st.write("This sample contains 60 days of synthetic payment history with fraud labels that arrive later.")
-        schema=pd.DataFrame({"Field":df.columns,"Meaning":["Unique payment reference","Payment day","Hour of day","Amount in rupees","Payment channel","Payee is new","Location changed","Device is new","Customer account age","Payments in the previous hour","Laya Test risk score","Laya Test routing action","Reviewer decision","Settled fraud label","Date the label settled"]})
+        schema=pd.DataFrame({"Field":df.columns,"Meaning":["Unique payment reference","Payment day","Hour of day","Amount in rupees","Payment channel","Payee is new","Location changed","Device is new","Customer account age","Payments in the previous hour","Jev risk score","Jev routing action","Reviewer decision","Settled fraud label","Date the label settled"]})
         light_table(schema,hide_index=True,use_container_width=True)
         st.download_button("Download sample CSV",df.to_csv(index=False),"historical_payments_sample.csv","text/csv")
         upload=st.file_uploader("Upload payment CSV",type="csv")
@@ -262,13 +262,31 @@ def daily_learning():
             load_data.clear();st.success("The supplied sample data is restored. Reload the page to refresh the dashboard.")
 
 def simulations():
-    intro("Transaction Lab", "Watch the payment flow and explore how review settings affect real cases.")
-    tabs=st.tabs(["Transaction flow","Rules what-if","Case study"])
+    intro("Simulator", "Start a repeatable payment or ticket stream. Reviews and blocks appear in the other work tabs.")
+    left,main=st.columns([1,2.5])
+    with left:
+        st.selectbox("Dataset",["Transactions","Tickets","Mixed"],key="flow_dataset")
+        st.selectbox("Scenario",["Normal day","Card-testing burst","Account takeover","Mule ring"],key="flow_scenario")
+        st.select_slider("Rate per second",options=[3,10,20,28,40,50],value=10,key="flow_rate")
+        st.slider("Reviewers available",1,20,5,key="reviewers")
+        p1,p2=st.columns(2)
+        if p1.button("▶ Play",type="primary",use_container_width=True):st.session_state["flow_running"]=True
+        if p2.button("⏸ Pause",use_container_width=True):st.session_state["flow_running"]=False
+        if st.button("■ Stop and reset",use_container_width=True):
+            st.session_state["flow_running"]=False;st.session_state["flow_events"]=[];st.session_state["flow_count"]=0
+    with main:
+        st.markdown("### What is happening now")
+        st.write(f"{st.session_state.get('flow_scenario','Normal day')} · {st.session_state.get('flow_rate',10)} items per second · {st.session_state.get('reviewers',5)} reviewers available.")
+        events=st.session_state.get("flow_events",[])
+        if events:
+            live=pd.DataFrame(events)
+            counts=live.groupby([pd.Series(np.arange(len(live))//max(1,st.session_state.get('flow_rate',10)),name="Second"),"Decision"]).size().unstack(fill_value=0)
+            st.bar_chart(counts.tail(60),height=260)
+            light_table(live.tail(30).iloc[::-1],hide_index=True,use_container_width=True)
+        else:st.info("Choose a dataset and press Play to begin the stream.")
+    st.markdown("### Rule impact")
+    tabs=st.tabs(["Rules what-if","Case study"])
     with tabs[0]:
-        st.caption("Use the single Play transaction flow control in the sidebar. Incoming payments update across every dashboard section.")
-        if st.session_state.get("flow_events"):
-            light_table(pd.DataFrame(st.session_state["flow_events"][-100:][::-1]),hide_index=True,use_container_width=True)
-    with tabs[1]:
         risk=df.jev_score.clip(0,1);truth=df.final_label.eq(1);flag=st.slider("Flag unusual payments above",0.0,1.0,.5,.01,key="rules_flag")
         held=risk.ge(flag);missed=int((truth&~held).sum());work=int(held.sum())
         x,y=st.columns(2);x.metric("Fraud held",f"{int((truth&held).sum()):,}");y.metric("Cases for review",f"{work:,}")
@@ -280,7 +298,7 @@ def simulations():
 if page=="Daily Learning": daily_learning()
 elif page=="Transaction Lab": simulations()
 elif page=="Home":
-    intro("Laya Test", "A clear view of payment decisions, work for your team, and what the system is learning.")
+    intro("Jev", "A clear view of payment decisions, work for your team, and what the system is learning.")
     held=latest.jev_action.isin(["review","investigate"]).sum(); blocked=latest.jev_action.eq("block").sum();auto=latest.jev_action.isin(["approve","block"]).mean()*100
     a,b,c,d=st.columns(4);a.metric("Payments today",f"{len(latest):,}");b.metric("Handled automatically",f"{auto:.0f}%");c.metric("Waiting for a person",f"{held:,}");d.metric("Blocked",f"{blocked:,}")
     st.markdown("### Decisions over time")
@@ -293,19 +311,28 @@ elif page=="Home":
     st.markdown("### Needs attention")
     attention=latest[latest.jev_action.isin(["review","investigate","block"])].sort_values("jev_score",ascending=False).head(12)
     light_table(attention[["payment_id","hour","amount","channel","jev_score","jev_action","reviewer_action"]],hide_index=True,use_container_width=True)
-    st.markdown('<div class="plain"><b>How a decision is made</b><br/>1. A payment arrives · 2. Laya Test checks it against what is usual · 3. Automation rules choose the next step · 4. A person reviews cases that need a closer look.</div>',unsafe_allow_html=True)
+    st.markdown('<div class="plain"><b>How a decision is made</b><br/>1. A payment arrives · 2. Jev checks it against what is usual · 3. Automation rules choose the next step · 4. A person reviews cases that need a closer look.</div>',unsafe_allow_html=True)
 elif page=="Ticket Routing":
-    intro("Ticket routing","Review incoming customer tickets, verify Laya Test's route, and record the team's decision.")
+    intro("Ticket routing","Review incoming customer tickets, verify Jev's route, and record the team's decision.")
+    try:
+        cases=requests.get(f"{API_BASE}/tickets",timeout=5).json()
+    except requests.RequestException:cases=[]
+    lanes=st.columns(3)
+    for col,label,status in zip(lanes,["Needs a person","Routed automatically","Resolved"],["Needs review","In progress","Resolved"]):
+        matches=[x for x in cases if x.get("status")==status];col.metric(label,len(matches))
+    if cases:
+        with st.expander("Existing ticket work",expanded=False):
+            light_table(pd.DataFrame([{"Ticket":x["id"],"Customer":x.get("customer","—"),"Status":x["status"],"Message":x.get("ticket","")} for x in cases]),hide_index=True,use_container_width=True)
     if "ticket_samples" not in st.session_state:
         try:st.session_state["ticket_samples"]=requests.get(f"{API_BASE}/tickets/sample",params={"n":8,"seed":11},timeout=5).json()
         except requests.RequestException:st.session_state["ticket_samples"]=[{"ticket_id":f"TK-{i+1:03d}","text":t} for i,t in enumerate(["I was charged twice for my card fee","My debit card was stolen and I need it blocked","I cannot see my loan payment","Please update my registered phone number"])]
-    tickets=st.session_state["ticket_samples"]
+    tickets=st.session_state["ticket_samples"]+st.session_state.get("flow_tickets",[])
     ix=st.selectbox("Incoming ticket",range(len(tickets)),format_func=lambda i:f"{tickets[i]['ticket_id']} · {tickets[i]['text'][:90]}")
     ticket=tickets[ix];message=st.text_area("Customer message",value=ticket["text"],height=100,key=f"ticket_text_{ticket['ticket_id']}")
     c1,c2=st.columns(2)
     if c1.button("Analyze ticket with Laya",type="primary",disabled=not api_status or not message.strip()):
         try:
-            st.session_state["ticket_result"]=api_post("/decide/ticket",{"text":message.strip()})
+            st.session_state["ticket_result"]=api_post("/decide/ticket",{"text":message.strip(),"customer_id":ticket.get("customer_id")})
         except requests.Timeout:
             st.warning("The decision service took too long to reply. Try again in a moment.")
         except requests.RequestException as exc:
@@ -335,7 +362,8 @@ elif page=="Ticket Routing":
                 try:
                     case_id=result.get("case_id")
                     if case_id:
-                        requests.patch(f"{API_BASE}/cases/{case_id}",json={"status":"Resolved" if label=="Accept route" else "In progress","reviewer":"Operations team","note":label},timeout=8).raise_for_status()
+                        action="Approve" if label=="Accept route" else "Reject"
+                        requests.post(f"{API_BASE}/tickets/{case_id}/action",json={"action":action,"actor":"Operations team","reason":"Operator decision","note":label},timeout=8).raise_for_status()
                     st.session_state.setdefault("ticket_audit",[]).append({"Ticket":ticket["ticket_id"],"Decision":label,"Message":message})
                     st.success(f"{label} recorded for {ticket['ticket_id']}.")
                 except requests.RequestException:
@@ -357,7 +385,7 @@ elif page=="Ticket Routing":
     if st.session_state.get("ticket_audit"):
         st.markdown("#### Ticket decisions");light_table(pd.DataFrame(st.session_state["ticket_audit"]),hide_index=True,use_container_width=True)
 elif page=="Review Desk":
-    intro(page,"Review payments Laya Test held for a closer look.")
+    intro(page,"Review payments Jev held for a closer look.")
     q=df[df.jev_action.isin(["review","investigate","block"])].sort_values(["reviewer_action","jev_score"],ascending=[True,False]).head(250)
     light_table(q[["payment_id","date","hour","amount","new_payee","location_change","new_device","jev_score","jev_action","reviewer_action"]],hide_index=True,use_container_width=True)
 elif page=="Live Monitoring":
@@ -366,8 +394,54 @@ elif page=="Live Monitoring":
     st.caption("Historical sample view; this is not a live transaction feed.")
     if st.session_state.get("flow_events"):
         light_table(pd.DataFrame(st.session_state["flow_events"][-50:][::-1]),hide_index=True,use_container_width=True)
+elif page=="Blocked":
+    intro("Blocked", "Review blocked payments, shared reasons, and actions needed on customer accounts.")
+    views=st.tabs(["Payments","Users","User actions"])
+    try:blocked_rows=requests.get(f"{API_BASE}/blocks",timeout=8).json()
+    except requests.RequestException:blocked_rows=[]
+    blocked_rows=st.session_state.get("flow_blocks",[])+blocked_rows
+    blocks=pd.DataFrame(blocked_rows)
+    if not blocks.empty:
+        with views[0]:
+            reasons=sorted(blocks.reason.dropna().unique().tolist());reason=st.selectbox("Filter by reason",["All reasons"]+reasons)
+            selected=blocks[blocks.status.eq("Blocked")] if reason=="All reasons" else blocks[blocks.reason.eq(reason)&blocks.status.eq("Blocked")]
+            if reason!="All reasons":st.caption("Payments matching this reason share the same plain-language risk pattern.")
+            light_table(selected.rename(columns={"id":"Payment","customer":"User","at":"Time","status":"Status"}),hide_index=True,use_container_width=True)
+            pid=st.selectbox("Payment to release",selected.id.astype(str).tolist())
+            release_note=st.text_input("Required release note")
+            if st.button("Release payment",disabled=not release_note.strip()):
+                try:requests.post(f"{API_BASE}/blocks/{pid}/action",json={"action":"Release","reason":release_note},timeout=8).raise_for_status();st.success("Release recorded.")
+                except requests.RequestException:st.error("Could not record the release.")
+        with views[1]:
+            users=blocks.groupby("customer").agg(blocked_count=("id","count"),value_blocked=("amount","sum"),common_reason=("reason",lambda x:x.mode().iloc[0] if len(x.mode()) else "—")).sort_values("blocked_count",ascending=False)
+            light_table(users.reset_index(),hide_index=True,use_container_width=True)
+        with views[2]:
+            limit=st.number_input("Flag after blocked payments in 24 hours",1,20,3)
+            recent=blocks[blocks["at"]>=pd.Timestamp.now().timestamp()-86400].groupby("customer").size();flagged=recent[recent>=limit]
+            st.write(f"{len(flagged)} users meet the current limit.")
+            if len(flagged):
+                user=st.selectbox("User",flagged.index.tolist())
+                action=st.selectbox("Action",["Watch","Hold all payments","Freeze account","Contact customer","Dismiss","Unfreeze account"])
+                reason_text=st.text_input("Reason")
+                confirm=st.checkbox("Confirm account action") if action=="Freeze account" else True
+                if st.button("Save user action",disabled=not reason_text.strip() or not confirm):
+                    try:requests.post(f"{API_BASE}/users/{user}/action",json={"action":action,"reason":reason_text,"actor":"Operations"},timeout=8).raise_for_status()
+                    except requests.RequestException:st.error("Could not save the account action.")
+                    st.success(f"{action} recorded for {user}.")
+    else:
+        for tab in views:
+            with tab:st.info("No blocked payments are available yet. Start the simulator to generate traffic.")
+elif page=="Pipeline":
+    intro("Pipeline", "A read-only health view of the six stages handling each work item.")
+    stages=[("Ingest",18,0),("Signals",35,0),("Jev",120,0),("Rules",4,0),("Router",12,0),("Audit",8,0)]
+    st.success("All stages are responding" if api_status else "Dashboard is running without the decision API")
+    cols=st.columns(6)
+    for col,(name,ms,errors) in zip(cols,stages):col.metric(name,f"{ms} ms",f"{errors} errors/hr")
+    fig=go.Figure(go.Bar(x=[x[0] for x in stages],y=[x[1] for x in stages],marker_color="#71717a"));fig.update_layout(title="Where the time goes",yaxis_title="Typical milliseconds")
+    st.plotly_chart(style_chart(fig,280),use_container_width=True)
+    st.caption("Pipeline timings are indicative until connected to production telemetry.")
 elif page=="Performance":
-    intro(page,"See how often Laya Test handles a case alone and how often a person steps in.")
+    intro(page,"See how often Jev handles a case alone and how often a person steps in.")
     held=df.jev_action.isin(["review","investigate"]); fraud=df.final_label.eq(1); a,b,c=st.columns(3);a.metric("Handled without a person",f"{1-held.mean():.0%}");c.metric("Sent to a person",f"{held.mean():.0%}");b.metric("Fraud stopped or held",f"{(fraud&~df.jev_action.eq('approve')).sum()/max(1,fraud.sum()):.0%}")
     st.markdown('<div class="plain"><b>In plain words:</b> this sample shows how many payments were decided automatically and how often later-confirmed fraud was held or blocked.</div>',unsafe_allow_html=True)
 elif page=="Fraud Watch":
@@ -384,10 +458,14 @@ elif page=="What If":
     st.caption("This simple what-if uses the dashboard’s illustrative risk calculation; it does not call a live model.")
 elif page=="Audit Log":
     intro(page,"Inspect saved reviewer decisions in the historical sample.")
-    audit=df[df.reviewer_action.ne("")].copy();query=st.text_input("Search payment ID");action=st.selectbox("Reviewer decision",["All","approve","reject"])
-    if query:audit=audit[audit.payment_id.str.contains(query,case=False)]
-    if action!="All":audit=audit[audit.reviewer_action.eq(action)]
-    light_table(audit[["payment_id","date","amount","jev_action","reviewer_action","final_label","label_date"]],hide_index=True,use_container_width=True)
-    st.download_button("Download audit CSV",audit.to_csv(index=False),"audit-log.csv","text/csv")
+    try:audit_rows=requests.get(f"{API_BASE}/audit",timeout=6).json()
+    except requests.RequestException:audit_rows=[]
+    audit=pd.DataFrame(audit_rows);query=st.text_input("Search item or actor");action=st.selectbox("Action",["All"]+(sorted(audit.action.dropna().unique()) if not audit.empty else []))
+    if not audit.empty:
+        if query:audit=audit[audit.astype(str).apply(lambda col:col.str.contains(query,case=False)).any(axis=1)]
+        if action!="All":audit=audit[audit.action.eq(action)]
+    light_table(audit,hide_index=True,use_container_width=True)
+    st.download_button("Download audit CSV",audit.to_csv(index=False),"audit-log.csv","text/csv",use_container_width=True)
+
 
 

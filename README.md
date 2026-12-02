@@ -1,76 +1,29 @@
-# Laya Banking — Laya Test decision desk
+# Decision Desk, powered by Jev
 
-A Streamlit and FastAPI prototype for payment operations and customer ticket review. Payments and tickets are separate queues. The dashboard shows routing confidence, lets an operator accept or reject a route, and provides a wording what-if for tickets.
+An operations console for payment and customer-ticket work at a bank. Payments and tickets use separate queues. Jev provides a stand-in reading and confidence until the real decision service is connected.
 
-## Required tools
-
-- **Python 3.12** (3.11+ may work; 3.12 is the project-tested target)
-- **Git** for source control
-- **PowerShell 7 or Windows PowerShell** on Windows; Bash on macOS/Linux
-- Internet access for installing Python packages and, in live mode, downloading Laya model weights
-
-No separate “LayaX” desktop application is needed. Laya is installed as a Python dependency from `requirements.txt`. A Hugging Face account/token may be needed if the Laya package's model weights are gated in your region/account. The dashboard can run with the local stand-in if live weights are unavailable.
-
-## Install and run (Windows)
+## Run on Windows
 
 ```powershell
-cd ds
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 .\run.ps1
 ```
 
-The launcher starts the API at `http://127.0.0.1:8000`, waits for `/health`, then starts Streamlit at `http://localhost:8501`. It tries Laya first and falls back to the stand-in if model loading fails. Startup diagnostics are saved to `runtime\api-error.log`.
+Run from `ds`. The launcher starts FastAPI at `http://127.0.0.1:8000`, checks `/health`, then starts Streamlit at `http://localhost:8501`. It tries the Jev adapter and falls back to the local stand-in when unavailable. Startup errors are written to `runtime\api-error.log`.
 
-To force offline mode:
+Use `$env:DS_ADAPTER="mock"` before launch for offline mode, or `laya` to require the live model. Python 3.11+, Git, and PowerShell are required. macOS/Linux can use `./run.sh` after installing `requirements.txt`.
 
-```powershell
-$env:DS_ADAPTER = "mock"
-.\run.ps1
-```
+## Workspace
 
-To require the live Laya model without fallback:
+- **Ticket desk:** live case lanes, routing department/action/urgency with confidence, accept/reject/escalate/reroute/note actions, ticket wording comparison, and customer history.
+- **Blocked:** blocked payment reasons, user counts and values, release with a note, and account watch/hold/freeze/contact actions.
+- **Pipeline:** six-stage health and timing view.
+- **Simulator:** deterministic batch stream at 3–50 items per second, transactions/tickets/mixed, scenarios, reviewer capacity, outcomes, and latest decisions. Work feeds the ticket and blocked queues.
+- **Reports and learning:** daily summaries, three reference versions, candidate training, approval, rollback, feedback, and CSV tools.
+- **Audit log:** durable human action history with filters and CSV export.
 
-```powershell
-$env:DS_ADAPTER = "laya"
-.\run.ps1
-```
+Sample records and live stream traffic are synthetic. Do not use this prototype to make production banking decisions or upload real customer information.
 
-`DS_API` can point the dashboard at a different API URL. The default is `http://127.0.0.1:8000`.
+## Architecture
 
-## macOS/Linux
-
-```bash
-cd ds
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-./run.sh
-```
-
-Set `DS_ADAPTER=auto` to try Laya, `DS_ADAPTER=laya` to require it, or `DS_ADAPTER=mock` for offline mode.
-
-## Main areas
-
-- **Overview:** historical attention queue and shared transaction-flow KPIs.
-- **Operations:** separate payment-review and ticket-routing queues. Ticket analysis includes department, next action, urgency, and confidence; reviewer actions are saved to the API case history.
-- **Transaction Lab:** one app-wide transaction-flow control, rate selection, and rule impact case study.
-- **Learning:** daily outcomes, three reference versions, candidate training, promotion/rollback, team feedback, and CSV download/upload.
-
-The provided payment CSV and generated flow are synthetic. They are suitable for product walkthroughs, not live banking decisions. Do not upload real customer information to this prototype.
-
-## Project layout
-
-```text
-ds/
-  app/         FastAPI routes, policy, Laya adapter, case store
-  ui/          Streamlit dashboard
-  assets/      embedded transaction and rule visualizations
-  data/        synthetic payment, ticket, and reference data
-  models/      three reference versions and registry
-  scripts/     data generation and evaluation tools
-  tests/       API and policy tests
-```
+FastAPI and SQLite provide ticket, blocked-payment, and audit endpoints. Streamlit renders the operator console. The current model adapter is isolated in `app/adapters.py`; replace the `JevClient` adapter without changing the UI pages. Version artifacts are under `models/`. Runtime databases, logs, and generated caches are excluded from Git.

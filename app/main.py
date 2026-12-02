@@ -7,6 +7,7 @@ from . import features as F, policy as P, anomaly as AN, counterfactual as CF, s
 from . import text_counterfactual as TCF
 from .gateway import gateway, stats_if_initialized
 from . import case_store as Cases
+from . import ops_store as Ops
 
 app = FastAPI(title="Decision Stream Simulator API", version="1.0",
               description="Application layer around a decision model (Laya, or a clearly-labelled mock). The model answers; the application carries out the decision.")
@@ -65,6 +66,87 @@ def options(): return F.option_sets()
 @app.get("/cases")
 def cases(): return F.cases()
 
+@app.get("/tickets")
+def tickets(status: Optional[str] = None, limit: int = 250):
+    rows=Cases.list_cases(limit)
+    return [x for x in rows if status is None or x["status"]==status]
+
+@app.get("/tickets/{ticket_id}")
+def ticket_detail(ticket_id: str):
+    row=Cases.get(ticket_id)
+    if not row: raise HTTPException(404,"unknown ticket")
+    return {**row,"history":Cases.versions(ticket_id)}
+
+@app.get("/tickets/{ticket_id}/history")
+def ticket_history(ticket_id: str):
+    row=Cases.get(ticket_id)
+    if not row: raise HTTPException(404,"unknown ticket")
+    customer=row.get("customer","");tx=F.transactions()
+    history=tx[tx.customer_id.eq(customer)].sort_values("ts",ascending=False).head(30) if customer else tx.head(0)
+    return {"customer_id":customer,"transactions":history[["event_id","ts","amount","text","truth_decision"]].to_dict("records")}
+
+class TicketAction(BaseModel):
+    action: str
+    actor: str = "Operations"
+    reason: str = ""
+    team: Optional[str] = None
+    note: str = ""
+
+@app.post("/tickets/{ticket_id}/action")
+def ticket_action(ticket_id: str,r: TicketAction):
+    if r.action not in ("Approve","Reject","Escalate","Reroute","Add note"):
+        raise HTTPException(422,"unsupported ticket action")
+    if r.action in ("Reject","Reroute") and not r.reason.strip(): raise HTTPException(422,"a reason is required")
+    status={"Approve":"Resolved","Reject":"Resolved","Escalate":"In progress","Reroute":"In progress"}.get(r.action)
+    saved=Cases.update(ticket_id,status=status,reviewer=r.actor,note=(r.reason+" "+r.note).strip() or None)
+    if not saved: raise HTTPException(404,"unknown ticket")
+    Ops.audit(ticket_id,r.action,r.actor,r.reason,{"team":r.team,"note":r.note})
+    return saved
+
+@app.get("/blocks")
+def list_blocks(limit: int = 1000):
+    if not Ops.blocks(1):
+        tx=F.transactions()
+        for e in tx[tx.truth_decision.eq("block")].to_dict("records"):
+            pat=e.get("pattern");reason="Looks like card testing" if pat=="card_testing" else "Unusual location" if e.get("geo_mismatch") else "Night-time" if int(e.get("hour",12))<5 else "New payee + large amount"
+            Ops.block(e["event_id"],e.get("customer_id","Unknown"),e.get("amount",0),reason,e)
+    return Ops.blocks(limit)
+
+@app.get("/blocks/reasons")
+def block_reasons():
+    return [{"code":"new_payee_large","label":"New payee + large amount","meaning":"A new recipient and an amount outside the usual range."},{"code":"unusual_location","label":"Unusual location","meaning":"The payment location differs from the customer's usual pattern."},{"code":"night_time","label":"Night-time","meaning":"The payment arrived outside the customer's usual hours."},{"code":"rapid_repeats","label":"Rapid repeated payments","meaning":"Several payments arrived close together."},{"code":"card_testing","label":"Looks like card testing","meaning":"Small test payments may precede a larger payment."}]
+
+class BlockAction(BaseModel):
+    action: str
+    actor: str = "Operations"
+    reason: str = Field(min_length=1)
+
+@app.post("/blocks/{payment_id}/action")
+def block_action(payment_id: str,r: BlockAction):
+    if r.action not in ("Release","Escalate","Watch","Hold all payments","Freeze account","Unfreeze account","Contact customer","Dismiss"):
+        raise HTTPException(422,"unsupported blocked-payment action")
+    if r.action=="Release": Ops.block_action(payment_id,"Released",r.actor,r.reason)
+    else: Ops.audit(payment_id,r.action,r.actor,r.reason)
+    return {"ok":True,"action":r.action,"payment_id":payment_id}
+
+@app.get("/users/{user_id}/blocks")
+def user_blocks(user_id: str): return [x for x in list_blocks(10000) if x.get("customer")==user_id]
+
+@app.post("/users/{user_id}/action")
+def user_action(user_id: str,r: BlockAction):
+    if r.action not in ("Watch","Hold all payments","Freeze account","Contact customer","Dismiss","Unfreeze account"):
+        raise HTTPException(422,"unsupported user action")
+    Ops.audit(user_id,r.action,r.actor,r.reason)
+    return {"ok":True,"user":user_id,"action":r.action}
+
+@app.get("/audit")
+def audit_log(limit: int = 1000): return Ops.audit_rows(limit)
+
+@app.get("/models")
+def models():
+    path=F.DATA.parent.parent/"models"/"registry.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"live":"v1","versions":[]}
+
 
 # ------------------------------------------------------------------ section 1
 @app.get("/timeline")
@@ -86,6 +168,7 @@ def event(event_id: str, flag_line: float = 0.5):
 # ------------------------------------------------------------------ section 2
 class DecideReq(BaseModel):
     text: str
+    customer_id: Optional[str] = None
     questions: list[str] = ["department", "action", "urgency"]
     custom: Optional[dict] = None          # {"question": "...", "options": {"label": "description"}}
     shuffle_seed: Optional[int] = None
@@ -103,7 +186,7 @@ def decide_ticket(r: DecideReq):
                 items = list(v["criteria"].items()); rng.shuffle(items); v["criteria"] = dict(items)
     res = gateway().decide({"body": r.text}, q, tag="ticket")
     request=dict(state={"body": r.text}, questions=q)
-    saved=(Cases.update(r.case_id,ticket=r.text,request=request,answer=res) if r.case_id else Cases.create(r.text,request,res))
+    saved=(Cases.update(r.case_id,ticket=r.text,request=request,answer=res) if r.case_id else Cases.create(r.text,request,res,customer=r.customer_id or ""))
     if not saved: raise HTTPException(404,"unknown case")
     return dict(request=request, **res, case_id=saved["id"], case_version=saved["version"])
 
@@ -135,7 +218,7 @@ def case_update(case_id: str, r: CaseUpdate):
 
 @app.get("/tickets/sample")
 def tickets_sample(n: int = 8, seed: Optional[int] = None):
-    return F.tickets().sample(n, random_state=seed)[["ticket_id", "text", "label_dept", "label_action", "label_urgency", "ambiguous"]].to_dict("records")
+    return F.tickets().sample(n, random_state=seed)[["ticket_id", "customer_id", "text", "label_dept", "label_action", "label_urgency", "ambiguous"]].to_dict("records")
 
 
 @app.get("/metrics/tickets")
