@@ -326,7 +326,12 @@ elif page=="Ticket Routing":
     if "ticket_samples" not in st.session_state:
         try:st.session_state["ticket_samples"]=requests.get(f"{API_BASE}/tickets/sample",params={"n":8,"seed":11},timeout=5).json()
         except requests.RequestException:st.session_state["ticket_samples"]=[{"ticket_id":f"TK-{i+1:03d}","text":t} for i,t in enumerate(["I was charged twice for my card fee","My debit card was stolen and I need it blocked","I cannot see my loan payment","Please update my registered phone number"])]
-    tickets=st.session_state["ticket_samples"]+st.session_state.get("flow_tickets",[])
+    samples=st.session_state["ticket_samples"]
+    if isinstance(samples,dict):samples=[samples]
+    tickets=list(samples or [])+list(st.session_state.get("flow_tickets",[]))
+    if not tickets:
+        st.info("No tickets are waiting. Start the ticket stream from Simulator.")
+        st.stop()
     ix=st.selectbox("Incoming ticket",range(len(tickets)),format_func=lambda i:f"{tickets[i]['ticket_id']} · {tickets[i]['text'][:90]}")
     ticket=tickets[ix];message=st.text_area("Customer message",value=ticket["text"],height=100,key=f"ticket_text_{ticket['ticket_id']}")
     c1,c2=st.columns(2)
