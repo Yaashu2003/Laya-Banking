@@ -27,6 +27,19 @@ try {
         throw "The API did not become ready on http://127.0.0.1:8000. See runtime\api-error.log."
     }
 
+    try {
+        Write-Host "Loading the Laya decision model. The first run may download its checkpoint."
+        $model = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/warmup" -TimeoutSec 600
+        if ($model.status -eq "fallback") {
+            Write-Warning $model.reason
+        } else {
+            Write-Host "Decision model ready: $($model.adapter)"
+        }
+    } catch {
+        if ($env:DS_ADAPTER -eq "laya") { throw "Laya could not start. Check runtime\api-error.log. $($_.Exception.Message)" }
+        Write-Warning "Laya could not load; the app will use its offline stand-in. Check runtime\api-error.log."
+    }
+
     Write-Host "Decision Desk API is ready at http://127.0.0.1:8000"
     Write-Host "Starting the dashboard at http://localhost:8501"
     python -m streamlit run ui\Home.py --server.address 127.0.0.1 --server.port 8501

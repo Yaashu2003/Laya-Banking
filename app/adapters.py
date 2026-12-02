@@ -5,7 +5,7 @@ MockAdapter   : STAND-IN formula so the whole app runs offline. It is a fixed ru
                 thing Laya replaces. It is deliberately over-confident so the calibration page has work to do.
 Both return the same normalised answer shape (see normalise()).
 """
-import hashlib, math, random, re
+import hashlib, math, os, random, re
 
 
 def _entropy_conf(p):
@@ -49,16 +49,35 @@ class LayaAdapter:
 
     def __init__(self, model=None, task=None):
         from laya import Router  # imported lazily so the mock works without the package
-        # Load the small checkpoint once at startup instead of paying a cold-load
-        # delay on the first request.
-        self.router = Router(preload=True)
+        # The application uses English payment/ticket text by default. Preloading the
+        # Router's full registry also downloads multilingual and typed-decision models,
+        # turning the first operator request into a multi-minute cold start. The launcher
+        # explicitly warms just the chosen checkpoint before opening Streamlit.
+        self.router = Router(default=os.getenv("LAYA_DEFAULT_MODEL", "english"), preload=False, vega=None)
         self.model, self.task = model, task
+        self.ready = False
+
+    def warmup(self):
+        self.router.preload([self.router.default])
+        self.ready = True
 
     def predict(self, state, questions):
         kw = {k: v for k, v in (("model", self.model), ("task", self.task)) if v}
         res = self.router.predict(state, questions, **kw)
+        self.ready = True
         answers = {qid: normalise(qid, questions[qid], raw) for qid, raw in res["answers"].items()}
         return {"answers": answers, "usage": res.get("usage", {}), "routing": res.get("routing")}
+
+    def predict_batch(self, requests):
+        prepared=[{**request, **({"model":self.model} if self.model else {}), **({"task":self.task} if self.task else {})} for request in requests]
+        results=self.router.predict_batch(prepared)
+        self.ready=True
+        out=[]
+        for request,result in zip(prepared,results):
+            questions=request["questions"]
+            answers={qid:normalise(qid,questions[qid],raw) for qid,raw in result["answers"].items()}
+            out.append({"answers":answers,"usage":result.get("usage",{}),"routing":result.get("routing")})
+        return out
 
 
 # ---------------------------------------------------------------- mock (stand-in formula)
@@ -115,6 +134,9 @@ class MockAdapter:
             rng = random.Random(_seed(state if isinstance(state, dict) else {"t": state}, qid))
             answers[qid] = normalise(qid, q, self._answer(qid, q, state, rng))
         return {"answers": answers, "usage": {"input_tokens": 120, "output_tokens": 0}, "routing": {"model": "mock-stand-in"}}
+
+    def predict_batch(self, requests):
+        return [self.predict(item["state"],item["questions"]) for item in requests]
 
     # ----- internals
     def _answer(self, qid, q, state, rng):

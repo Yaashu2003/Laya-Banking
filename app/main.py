@@ -1,4 +1,4 @@
-"""FastAPI backend for the Decision Stream Simulator (Laya edition). Docs at /docs."""
+"""Local FastAPI bridge for the Laya Decision Desk. Docs at /docs."""
 import json
 from typing import Any, Optional
 from fastapi import FastAPI, HTTPException, Query
@@ -9,7 +9,7 @@ from .gateway import gateway, stats_if_initialized
 from . import case_store as Cases
 from . import ops_store as Ops
 
-app = FastAPI(title="Decision Stream Simulator API", version="1.0",
+app = FastAPI(title="Laya Decision Desk API", version="1.0",
               description="Application layer around a decision model (Laya, or a clearly-labelled mock). The model answers; the application carries out the decision.")
 
 
@@ -58,6 +58,14 @@ def health():
         meta = {"adapter": s["adapter"], "simulated": s["simulated"]}
     return dict(status="ok", cache_adapter=meta["adapter"], cache_simulated=meta["simulated"], **s)
 
+@app.post("/warmup")
+def warmup():
+    """The launcher loads the one Laya checkpoint used by this English-first console."""
+    try:
+        return gateway().warmup()
+    except Exception as exc:
+        raise HTTPException(503, f"Decision model could not start ({type(exc).__name__}). Check runtime/api-error.log.")
+
 
 @app.get("/options")
 def options(): return F.option_sets()
@@ -70,6 +78,10 @@ def cases(): return F.cases()
 def tickets(status: Optional[str] = None, limit: int = 250):
     rows=Cases.list_cases(limit)
     return [x for x in rows if status is None or x["status"]==status]
+
+@app.get("/tickets/sample")
+def tickets_sample(n: int = 8, seed: Optional[int] = None):
+    return F.tickets().sample(n, random_state=seed)[["ticket_id", "customer_id", "text", "label_dept", "label_action", "label_urgency", "ambiguous"]].to_dict("records")
 
 @app.get("/tickets/{ticket_id}")
 def ticket_detail(ticket_id: str):
@@ -120,6 +132,18 @@ class BlockAction(BaseModel):
     action: str
     actor: str = "Operations"
     reason: str = Field(min_length=1)
+
+class PaymentAction(BaseModel):
+    action: str
+    actor: str = "Operations"
+    reason: str = Field(min_length=1)
+
+@app.post("/payments/{payment_id}/action")
+def payment_action(payment_id: str, r: PaymentAction):
+    if r.action not in ("Approve", "Review", "Reject"):
+        raise HTTPException(422, "action must be Approve, Review, or Reject")
+    Ops.audit(payment_id, r.action, r.actor, r.reason, {"source": "payment_review"})
+    return {"ok": True, "payment_id": payment_id, "action": r.action}
 
 @app.post("/blocks/{payment_id}/action")
 def block_action(payment_id: str,r: BlockAction):
@@ -174,6 +198,37 @@ class DecideReq(BaseModel):
     shuffle_seed: Optional[int] = None
     case_id: Optional[str] = None
 
+@app.post("/decide/payment")
+def decide_payment(r: EventRef):
+    attrs, baseline, summary, _ = resolve(r)
+    state = F.tx_state(attrs, baseline, summary)
+    result = gateway().decide(state, F.questions(["decision"]), tag="payment")
+    answer = result["answers"]["decision"]
+    route = P.route(answer, r.th.d())
+    return {"laya": answer, **route, "routing": result.get("routing"), "ms": result["ms"], "cache_hit": result["cache_hit"]}
+
+
+class PaymentDecisionBatch(BaseModel):
+    items: list[EventRef] = Field(min_length=1, max_length=100)
+
+
+@app.post("/decide/payment/batch")
+def decide_payment_batch(r: PaymentDecisionBatch):
+    """Score the live synthetic transaction stream as a real Laya batch."""
+    payload = []
+    for item in r.items:
+        attrs, baseline, summary, _ = resolve(item)
+        payload.append({"state": F.tx_state(attrs, baseline, summary),
+                        "questions": F.questions(["decision"])})
+    results = gateway().decide_batch(payload, tag="payment-stream")
+    out = []
+    for result in results:
+        answer = result["answers"]["decision"]
+        route = P.route(answer, r.items[len(out)].th.d())
+        out.append({"laya": answer, **route, "routing": result.get("routing"),
+                    "ms": result["ms"], "cache_hit": result["cache_hit"]})
+    return out
+
 
 @app.post("/decide/ticket")
 def decide_ticket(r: DecideReq):
@@ -214,11 +269,6 @@ def case_update(case_id: str, r: CaseUpdate):
     saved=Cases.update(case_id,**r.model_dump())
     if not saved: raise HTTPException(404,"unknown case")
     return saved
-
-
-@app.get("/tickets/sample")
-def tickets_sample(n: int = 8, seed: Optional[int] = None):
-    return F.tickets().sample(n, random_state=seed)[["ticket_id", "customer_id", "text", "label_dept", "label_action", "label_urgency", "ambiguous"]].to_dict("records")
 
 
 @app.get("/metrics/tickets")

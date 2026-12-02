@@ -8,4 +8,13 @@ export DS_ADAPTER="${DS_ADAPTER:-auto}"
 python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
 API=$!; trap "kill $API" EXIT
 sleep 3
+python3 - <<'PY'
+import requests
+r = requests.post("http://127.0.0.1:8000/warmup", timeout=600)
+r.raise_for_status()
+status = r.json()
+print("Decision model:", status.get("adapter"), status.get("status"))
+if status.get("reason"):
+    print(status["reason"])
+PY
 python3 -m streamlit run ui/Home.py --server.address 127.0.0.1 --server.port 8501
